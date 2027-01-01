@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { evictConnectionCaches, sshRosterCache } from './connection-caches'
 import { createMachineNotes } from './machine-notes'
-import { createSshProfileInventory } from './ssh-profile-inventory'
+import { createSshProfileInventory, profileNamesFromApi } from './ssh-profile-inventory'
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ssh-inventory-'))
 const box = { agentExec: true, host: 'box.lan', id: 'box', kind: 'ssh' as const, label: 'Box', user: 'me' }
@@ -111,4 +111,17 @@ it('an agent created on a connected ssh machine is listed on the next read, over
   expect(refused).toHaveBeenCalledTimes(1)
   expect(sshRosterCache.get('box')).toEqual(['default', 'coder', 'ruby'])
   expect(openSession).toHaveBeenCalledTimes(1)
+})
+
+it('a sole non-default profile is a complete single-agent backend, not a missing default', () => {
+  expect(profileNamesFromApi({ profiles: [{ name: 'stuart' }] })).toEqual(['stuart'])
+  // Older backends omit the root agent: empty and multi-profile answers still gain it.
+  expect(profileNamesFromApi({ profiles: [] })).toEqual(['default'])
+  expect(profileNamesFromApi({ profiles: [{ name: 'coder' }, { name: 'ruby' }] })).toEqual([
+    'default',
+    'coder',
+    'ruby'
+  ])
+  expect(profileNamesFromApi({ profiles: [{ name: 'default' }] })).toEqual(['default'])
+  expect(profileNamesFromApi(null)).toEqual(['default'])
 })

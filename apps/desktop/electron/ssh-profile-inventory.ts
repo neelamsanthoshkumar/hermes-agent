@@ -43,13 +43,17 @@ export interface SshProfileInventoryDeps {
 }
 
 /** Profile names in an `/api/profiles` answer. The root HERMES_HOME is an agent too; older backends
- *  list only the named profiles. */
+ *  list only the named profiles, so a missing `default` is added back. The exception is a backend
+ *  reporting exactly one non-default profile: that is a complete single-agent backend (its
+ *  HERMES_HOME is that profile), and synthesizing `default` beside it invents a phantom agent. */
 export function profileNamesFromApi(body: any): string[] {
   const names = Array.isArray(body?.profiles)
     ? body.profiles.map(row => String(row?.name || '').trim()).filter(Boolean)
     : []
 
-  return names.includes('default') ? names : ['default', ...names]
+  const soleAgentBackend = names.length === 1 && names[0] !== 'default'
+
+  return names.includes('default') || soleAgentBackend ? names : ['default', ...names]
 }
 
 export function createSshProfileInventory(deps: SshProfileInventoryDeps) {
