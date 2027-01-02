@@ -85,6 +85,14 @@ class ReplacementCoordinator:
                     if lease.finalize is not None:
                         lease.finalize()
             finally:
+                # Splice this dead generation out of its successors' chains: restore only ever
+                # walks through an inactive predecessor, so pointing a successor straight at
+                # ``lease.previous`` / ``lease.predecessor`` restores the same value, while no
+                # live lease keeps pinning every superseded generation (and the snapshots it
+                # references) when one slot is re-registered over and over.
+                for item in leases:
+                    if item.predecessor is lease:
+                        item.previous, item.predecessor = lease.previous, lease.predecessor
                 live = [item for item in leases if item.active]
                 if live:
                     self._active[lease.slot] = live

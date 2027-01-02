@@ -303,6 +303,105 @@ def test_targeted_unload_does_not_resurrect_an_older_tool_override():
             registry.restore_registration(name, current, previous, scope=scope)
 
 
+def test_reregistering_a_plugin_tool_releases_the_superseded_generation():
+    """Refreshing its own tool must not pin every earlier schema/handler (#181923)."""
+    import gc
+    import weakref
+
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    from tools.registry import registry
+
+    name = "ledger_reregistered_tool"
+    scope = registry.current_scope_key()
+    previous = registry.snapshot_registration(name, scope=scope)
+    manager = PluginManager(scope_key=scope)
+    context = PluginContext(PluginManifest(name="refresher", key="refresher"), manager)
+    markers = []
+    handles = []
+
+    class Marker:
+        pass
+
+    def register(marker):
+        def handler(args, **kwargs):
+            return marker
+
+        return context.register_tool(
+            name=name,
+            toolset="ledger_test",
+            schema={"name": name, "parameters": {"type": "object", "properties": {}}},
+            handler=handler,
+        )
+
+    try:
+        for _ in range(5):
+            marker = Marker()
+            markers.append(weakref.ref(marker))
+            handles.append(register(marker))
+            del marker
+        gc.collect()
+
+        assert all(handle is not None for handle in handles)
+        assert [handle.active for handle in handles] == [False, False, False, False, True]
+        owned = [r for r in manager._ownership_ledger["refresher"] if r.kind == "tool"]
+        assert owned == [handles[-1]]
+        assert name in manager._plugin_tool_names
+        # Drop the superseded handles themselves (a retained handle pins its lease);
+        # only the live generation's handler (and what it closes over) survives.
+        del handles[:-1]
+        gc.collect()
+        assert [ref() is not None for ref in markers] == [False, False, False, False, True]
+
+        manager.unload("refresher")
+        assert registry.snapshot_registration(name, scope=scope) is previous
+        assert name not in manager._plugin_tool_names
+    finally:
+        current = registry.snapshot_registration(name, scope=scope)
+        if current is not None:
+            registry.restore_registration(name, current, previous, scope=scope)
+
+
+def test_reregistering_a_plugin_tool_keeps_another_plugins_generation():
+    """Only the re-registering plugin's own superseded handle is released."""
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    from tools.registry import registry
+
+    name = "ledger_reregistered_shared_tool"
+    scope = registry.current_scope_key()
+    previous = registry.snapshot_registration(name, scope=scope)
+    manager_a = PluginManager(scope_key=scope)
+    manager_b = PluginManager(scope_key=scope)
+    context_a = PluginContext(PluginManifest(name="tool_a", key="tool_a"), manager_a)
+    context_b = PluginContext(PluginManifest(name="tool_b", key="tool_b"), manager_b)
+
+    def register(context, marker):
+        return context.register_tool(
+            name=name,
+            toolset="ledger_test",
+            schema={"name": name, "parameters": {"type": "object", "properties": {}}},
+            handler=lambda args, **kwargs: marker,
+        )
+
+    try:
+        first_a = register(context_a, "a1")
+        handle_b = register(context_b, "b")
+        entry_b = registry.get_entry(name, scope=scope)
+        second_a = register(context_a, "a2")
+
+        assert first_a is not None and handle_b is not None and second_a is not None
+        assert not first_a.active
+        assert handle_b.active and second_a.active
+
+        manager_a.unload("tool_a")
+        assert registry.get_entry(name, scope=scope) is entry_b
+        manager_b.unload("tool_b")
+        assert registry.snapshot_registration(name, scope=scope) is previous
+    finally:
+        current = registry.snapshot_registration(name, scope=scope)
+        if current is not None:
+            registry.restore_registration(name, current, previous, scope=scope)
+
+
 def test_rejected_tool_registration_does_not_claim_global_fallback():
     """Effective fallback identity cannot masquerade as a successful write."""
     from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest

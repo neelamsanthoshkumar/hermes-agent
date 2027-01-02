@@ -602,10 +602,22 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         handle = None
         if registered is not None and registered is not previous and registered.handler is handler:
             self._manager._plugin_tool_names.add(name)
+            # This plugin's earlier generations of the same tool on this manager are superseded
+            # the moment the new one is live; collect them now so they can be released below
+            # instead of accumulating in the ledger for the life of the plugin (#181923).
+            superseded = [
+                r for r in self._manager._ownership_ledger.get(self.plugin_id, ())
+                if r.active and r.kind == "tool" and r.key == name
+            ]
             handle = self._manager._track_scoped_registration(
                 self.manifest, "tool", name, registry, registered, previous,
                 finalize=lambda: self._manager._remove_tool_name_if_unowned(name),
             )
+            # Disposal is identity-conditional and the new handle already owns the slot (and
+            # the tool name), so releasing a superseded generation never touches the live
+            # entry; the coordinator splices it out of the successor's restore chain.
+            for registration in superseded:
+                registration.dispose()
         _facade().logger.debug("Plugin %s registered tool: %s%s", self.manifest.name, name,
                                " (override)" if override else "")
         return handle
